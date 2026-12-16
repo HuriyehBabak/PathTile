@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +21,13 @@ from scripts.artifact_common import (
 
 BACKENDS = ("warp", "pytorch")
 STEADY_EPOCHS = [2, 3, 4, 5]
-SERIAL_ROOT = Path("results/end_to_end/a6000_final_serial")
+SERIAL_ROOT = Path("results/end_to_end/imputed_final_125515")
 
 
 def build_per_trial(root: Path) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for trial in (1, 2, 3):
-        backend_losses: dict[str, pd.DataFrame] = {}
-        backend_rmsle: dict[str, float] = {}
+        manifests: dict[str, Any] = {}
         for backend in BACKENDS:
             trial_root = root / SERIAL_ROOT / f"trial{trial}/{backend}"
             epochs = read_csv(
@@ -39,8 +39,8 @@ def build_per_trial(root: Path) -> pd.DataFrame:
                 ["epoch", "batch_id", "model_fwd_gpu_ms", "backward_gpu_ms"],
             )
             losses = read_csv(
-                trial_root / "training_kernel_epoch_summary.csv",
-                ["epoch", "train_loss"],
+                trial_root / "training_history.csv",
+                ["epoch", "train_log_mse", "val_global_rmsle"],
             )
             test = read_csv(
                 trial_root / "training_final_test_metrics.csv",
@@ -59,8 +59,20 @@ def build_per_trial(root: Path) -> pd.DataFrame:
             if batch_counts.nunique() != 1:
                 raise ValueError(f"{trial_root}: inconsistent batches per epoch")
             batches_per_epoch = int(batch_counts.iloc[0])
-            if batches_per_epoch != 39:
-                raise ValueError(f"{trial_root}: expected 39 batches, got {batches_per_epoch}")
+            manifest = json.loads((trial_root / "training_manifest.json").read_text())
+            batch_size = int(test.iloc[0]["batch_size"])
+            if batch_size <= 0 or batch_size != manifest["config"]["batch_size"]:
+                raise ValueError(f"{trial_root}: inconsistent batch size")
+            expected_batches = manifest["splits"]["train"]["selected_windows"] // batch_size
+            if (batches_per_epoch != expected_batches
+                    or batches_per_epoch != manifest["train_batches_per_epoch"]
+                    or batches_per_epoch != test.iloc[0]["train_batches_per_epoch"]):
+                raise ValueError(f"{trial_root}: inconsistent batch count")
+            if stages.duplicated(["epoch", "batch_id"]).any():
+                raise ValueError(f"{trial_root}: duplicate batch records")
+            for _, group in stages.groupby("epoch"):
+                if sorted(group["batch_id"].tolist()) != list(range(1, expected_batches + 1)):
+                    raise ValueError(f"{trial_root}: invalid batch IDs")
 
             gpu_columns = [column for column in stages if column.endswith("_gpu_ms")]
             expected_gpu_columns = {
@@ -99,35 +111,28 @@ def build_per_trial(root: Path) -> pd.DataFrame:
                     "test_rmsle": test_rmsle,
                 }
             )
-            backend_losses[backend] = losses.sort_values("epoch").reset_index(drop=True)
-            backend_rmsle[backend] = test_rmsle
+            if losses["epoch"].tolist() != [1, 2, 3, 4, 5]:
+                raise ValueError(f"{trial_root}: incomplete training history")
+            if (manifest["protocol"] != "temporal_logmse_trainmedian_v2"
+                    or manifest["backend"] != backend
+                    or manifest["config"]["seed"] != trial - 1
+                    or manifest["config"]["epochs"] != 5
+                    or test.iloc[0]["seed"] != trial - 1
+                    or test.iloc[0]["protocol"] != manifest["protocol"]):
+                raise ValueError(f"{trial_root}: inconsistent training metadata")
+            for values in (stages[gpu_columns],
+                           epochs[["train_wall_time_s", "peak_memory_gib"]],
+                           losses[["train_log_mse", "val_global_rmsle"]],
+                           test[["test_rmsle"]]):
+                if not np.isfinite(values.to_numpy(dtype=float)).all() or (values < 0).any().any():
+                    raise ValueError(f"{trial_root}: nonfinite or negative measurements")
+            if (epochs["train_wall_time_s"] <= 0).any():
+                raise ValueError(f"{trial_root}: nonpositive wall time")
+            manifests[backend] = manifest
 
-        warp_losses = backend_losses["warp"]
-        pytorch_losses = backend_losses["pytorch"]
-        if not np.allclose(
-            warp_losses["train_loss"],
-            pytorch_losses["train_loss"],
-            rtol=0.0,
-            atol=1e-12,
-        ):
-            raise AssertionError(f"Trial {trial}: train losses differ between backends")
-        validation_columns = [
-            column
-            for column in ("val_batch_mean_rmsle", "val_loss")
-            if column in warp_losses.columns and column in pytorch_losses.columns
-        ]
-        if len(validation_columns) != 1:
-            raise ValueError(f"Trial {trial}: ambiguous validation metric columns")
-        validation_column = validation_columns[0]
-        if not np.allclose(
-            warp_losses[validation_column],
-            pytorch_losses[validation_column],
-            rtol=0.0,
-            atol=1e-12,
-        ):
-            raise AssertionError(f"Trial {trial}: validation metrics differ")
-        if abs(backend_rmsle["warp"] - backend_rmsle["pytorch"]) > 1e-12:
-            raise AssertionError(f"Trial {trial}: global test RMSLE differs")
+        for key in ("config", "scaler", "splits", "initial_model_sha256", "source_sha256", "launch"):
+            if manifests["warp"][key] != manifests["pytorch"][key]:
+                raise ValueError(f"Trial {trial}: pair mismatch in {key}")
 
     return pd.DataFrame(rows)
 
@@ -240,7 +245,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     root = resolve_project_root(parse_args().project_root)
     outputs = write_outputs(root)
-    print(f"Serial end-to-end aggregation/correctness: PASS ({len(outputs)} files)")
+    print(f"Paired end-to-end aggregation: PASS ({len(outputs)} files)")
 
 
 if __name__ == "__main__":

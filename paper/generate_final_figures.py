@@ -73,7 +73,7 @@ EXTERNAL_METHOD_ORDER = ["PyTorch", "Triton", "TVM-TIRx", "PathTile"]
 BACKEND_ORDER = ["pytorch", "warp"]
 SYSTEM_BACKEND_LABELS = {
     "pytorch": "PyTorch",
-    "warp": "PathTile",
+    "warp": "Warp-tiled",
 }
 PHASE_COLUMNS = [
     ("FWD", "fwd_mean_ms"),
@@ -1847,7 +1847,7 @@ def holdout_figure_detailed(
 
 def collect_gpu_utilization(root: Path) -> pd.DataFrame:
     rows: list[dict[str, float | int | str]] = []
-    serial_root = root / "results/end_to_end/a6000_final_serial"
+    serial_root = root / "results/end_to_end/imputed_final_125515"
     for trial in [1, 2, 3]:
         for backend in BACKEND_ORDER:
             path = serial_root / f"trial{trial}/{backend}/training_epoch_system_summary.csv"
@@ -1886,19 +1886,19 @@ def end_to_end_figure_and_table_detailed(
     # ================================================================
     backend = read_csv(
         root,
-        "results/end_to_end/a6000_final_serial/"
+        "results/end_to_end/imputed_final_125515/"
         "final_backend_aggregate.csv",
     )
 
     paper = read_csv(
         root,
-        "results/end_to_end/a6000_final_serial/"
+        "results/end_to_end/imputed_final_125515/"
         "final_paper_summary.csv",
     )
 
     paired = read_csv(
         root,
-        "results/end_to_end/a6000_final_serial/"
+        "results/end_to_end/imputed_final_125515/"
         "final_paired_speedups.csv",
     )
 
@@ -1944,11 +1944,18 @@ def end_to_end_figure_and_table_detailed(
         paper["max_rmsle_abs_difference"].iloc[0]
     )
 
-    if max_rmsle_difference > 1e-12:
-        raise ValueError(
-            "End-to-end correctness validation failed: "
-            f"maximum RMSLE difference is {max_rmsle_difference:.3e}"
-        )
+    require_columns(paired, ["rmsle_abs_difference"], "Paired RMSLE differences")
+    paired_differences = paired["rmsle_abs_difference"].to_numpy(dtype=float)
+    if (not np.isfinite(max_rmsle_difference)
+            or max_rmsle_difference < 0
+            or not np.isfinite(paired_differences).all()
+            or (paired_differences < 0).any()):
+        raise ValueError("Invalid RMSLE differences in end-to-end results")
+    if not np.isclose(
+        max_rmsle_difference, float(paired_differences.max()),
+        rtol=1e-10, atol=1e-12,
+    ):
+        raise ValueError("RMSLE summary does not match the paired results")
 
     expected_backends = set(BACKEND_ORDER)
     actual_backends = set(backend["backend"])
@@ -2862,7 +2869,7 @@ def end_to_end_figure_and_table(
     indexed = (
         display
         .set_index("Backend")
-        .loc[["PyTorch", "PathTile"]]
+        .loc[["PyTorch", "Warp-tiled"]]
     )
 
     # ------------------------------------------------------------------
@@ -2926,7 +2933,7 @@ def end_to_end_figure_and_table(
         [0, 1],
         [
             "PyTorch",
-            "PathTile",
+            "Warp-tiled",
         ],
     )
 

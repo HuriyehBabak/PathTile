@@ -4,13 +4,14 @@
 
 This document separates CPU-only reconstruction from fresh GPU measurements.
 
-- CPU-only reconstruction requires the saved measurement archive in addition
-  to the source code.
-- The measurement archive is available in
-  [release v1.0-artifact](https://github.com/HuriyehBabak/PathTile/releases/tag/v1.0-artifact).
-  Download `pathtile-measurements-20261028.tar.gz` and extract it
-  into the repository root before running reconstruction.
-  The matching source snapshot is commit `c4fd94c`.
+- Use this revised source tree and both measurement archives. Follow the
+  [extraction instructions](../README.md#reconstruct-the-primary-results-cpu-only).
+  The original archive and commit `c4fd94c` cover the earlier training results.
+- For Fig. 8, the rebuild uses the six runs from job `125515` under
+  `results/end_to_end/imputed_final_125515/`. It reads each run's test RMSLE
+  from `training_final_test_metrics.csv` and writes `final_per_trial.csv`
+  in that directory. The regenerated figure is saved as
+  `paper/final_artifacts/figures/fig_end_to_end_a6000.pdf`.
 - GPU remeasurement requires a compatible GPU environment and the dependencies
   needed by the selected implementation.
 - End-to-end training additionally requires the preprocessed ASHRAE CSV files,
@@ -354,55 +355,40 @@ and implementation in each run.
 
 ### End-to-end S4ConvD/ASHRAE
 
-The preprocessed input CSVs must exist in `pre_preprocessed_data/`.
-The reported protocol uses FP32, batch size 16,384, five epochs, and
-10% of each preprocessed training, validation, and test split.
+Job `125515` used `temporal_logmse_trainmedian_v2`. Each split was
+sampled independently without replacement using `default_rng(42)`.
+The sample comprised 10% of valid windows. Each window uses 48 consecutive
+hours for one building and meter to predict the next hour within the same
+split. Weather imputation and normalization use training statistics only.
 
-Rows are sampled without replacement using `random_state=42`.
-This dataset-sampling setting is distinct from the training seed used for
-model initialization and training randomness.
+The three FP32 pairs ran serially on one RTX A6000.
 
-The three paired trials run serially in one RTX A6000 allocation:
+- Trial 1, seed 0, Warp-tiled then PyTorch
+- Trial 2, seed 1, PyTorch then Warp-tiled
+- Trial 3, seed 2, Warp-tiled then PyTorch
 
-```text
-trial1: warp -> pytorch
-trial2: pytorch -> warp
-trial3: warp -> pytorch
-```
-
-Example command for a new training run:
+For a fresh GPU run, supply `train.csv`, `val.csv` and `test.csv` in
+the data directory. This example runs the first backend of trial 1.
+Use a fresh output directory for each backend and trial.
 
 ```bash
-"$PY" kernels/warp_tiled_ampere.py \
-  --mode train --train-backend warp \
+"$PY" -m kernels.warp_tiled_ampere_imputed \
+  --mode train --train-backend warp --seed 0 \
+  --data-dir /path/to/pre_preprocessed_data \
   --epochs 5 --data-fraction 0.1 --batch-size 16384 \
-  --num-workers 4 --prefetch-factor 18 --seed 0 \
+  --num-workers 4 --prefetch-factor 18 \
   --warps-per-block 16 --bwdk-block 128 \
-  --output-dir /new/end_to_end/trial1/warp
+  --output-dir /path/to/new/trial1/warp
 ```
 
-The example above uses seed 0, matching trial 1.
-The original paired trials used training seeds 0, 1, and 2
-for trials 1, 2, and 3, respectively. Both backends received
-the same seed within each pair, as recorded in the Slurm
-submission command for job 112060.
-For trials 2 and 3, use --seed 1 and --seed 2, respectively,
-with separate output directories for each trial and backend.
+Each epoch used 68 full batches. Timing covers epochs 2–5 after one
+warm-up epoch. Epoch wall time includes data loading and excludes
+validation and checkpoint writing. GPU-stage times are reported separately.
 
-Replace `warp` with `pytorch` and use a separate output directory for the
-paired backend. Use separate directories for subsequent trials and record
-the actual seed and configuration for every new run.
-
-Epoch 1 serves as warm-up. Epochs 2–5 provide the reported steady-state
-measurements. Epoch wall time and recorded GPU-stage time are distinct
-measurement scopes.
-
-Test RMSLE is computed jointly over all test predictions and targets.
-The validation field `val_batch_mean_rmsle` is an unweighted mean of
-per-batch RMSLE values and is not directly comparable to global test RMSLE.
-
-Run paired measurements serially. Concurrent runs can introduce resource
-contention and change both wall-time and GPU measurements.
+Training minimizes unclipped MSE on `log1p` targets. Validation
+(`val_global_rmsle`) and test (`test_rmsle`) each use global RMSLE
+over the corresponding split's sampled windows. For evaluation only,
+predicted log values are clipped at zero before computing RMSLE.
 
 ## Interpretation constraints
 

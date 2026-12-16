@@ -72,7 +72,7 @@ def verify_code_syntax(root: Path) -> int:
 
 
 def verify_end_to_end_schemas(root: Path) -> None:
-    serial = root / "results/end_to_end/a6000_final_serial"
+    serial = root / "results/end_to_end/imputed_final_125515"
     raw_columns = [
         "technique",
         "epoch",
@@ -87,12 +87,16 @@ def verify_end_to_end_schemas(root: Path) -> None:
     for trial in (1, 2, 3):
         for backend in ("warp", "pytorch"):
             summary = read_csv(
-                serial / f"trial{trial}/{backend}/training_kernel_epoch_summary.csv"
+                serial / f"trial{trial}/{backend}/training_history.csv"
             )
-            if "val_batch_mean_rmsle" not in summary or "val_loss" in summary:
-                raise AssertionError(
-                    f"trial{trial}/{backend}: validation metric is not explicitly named"
-                )
+            required = {"epoch", "train_log_mse", "val_global_rmsle"}
+            if not required.issubset(summary.columns):
+                raise AssertionError(f"trial{trial}/{backend}: missing log-MSE/global-RMSLE columns")
+            if summary["epoch"].tolist() != [1, 2, 3, 4, 5]:
+                raise AssertionError(f"trial{trial}/{backend}: incomplete training history")
+            values = summary[["train_log_mse", "val_global_rmsle"]].to_numpy(dtype=float)
+            if not np.isfinite(values).all() or (values < 0).any():
+                raise AssertionError(f"trial{trial}/{backend}: invalid training metrics")
         pytorch_raw = read_csv(
             serial / f"trial{trial}/pytorch/training_raw_kernel_times.csv"
         )
@@ -313,12 +317,16 @@ def verify_key_metrics(root: Path) -> dict[str, Any]:
     _assert_close(float(compile_summary["total_mean_ms"]), 56.55188406626383, "torch.compile total")
 
     end_to_end = read_csv(
-        root / "results/end_to_end/a6000_final_serial/final_paper_summary.csv"
+        root / "results/end_to_end/imputed_final_125515/final_paper_summary.csv"
     ).iloc[0]
-    _assert_close(float(end_to_end["epoch_speedup_geomean"]), 1.0300206366942428, "epoch speedup")
-    _assert_close(float(end_to_end["gpu_stages_speedup_geomean"]), 1.6754784377938918, "GPU-stage speedup")
-    if float(end_to_end["max_rmsle_abs_difference"]) != 0.0:
-        raise AssertionError("End-to-end test RMSLE is not identical")
+    _assert_close(float(end_to_end["epoch_speedup_geomean"]), 1.6758064930294911, "epoch speedup")
+    _assert_close(float(end_to_end["gpu_stages_speedup_geomean"]), 1.6830717841019949, "GPU-stage speedup")
+    _assert_close(
+        float(end_to_end["max_rmsle_abs_difference"]),
+        0.0038693531980541485,
+        "maximum paired test-RMSLE difference",
+        atol=1e-12,
+    )
 
     external_baselines = verify_external_baselines(root)
 
@@ -403,8 +411,8 @@ def write_result_manifest(root: Path) -> Path:
         ),
         (
             "end_to_end_a6000",
-            "results/end_to_end/a6000_final_serial/trial*/{warp,pytorch}/training_*.csv",
-            "results/end_to_end/a6000_final_serial/final_*.csv",
+            "results/end_to_end/imputed_final_125515/trial*/{warp,pytorch}/{training_*.csv,training_manifest.json}",
+            "results/end_to_end/imputed_final_125515/final_*.csv",
             "scripts/aggregate_end_to_end.py",
         ),
         (
@@ -477,7 +485,7 @@ def write_reports(
             "reconstructed_canonical_csvs": rebuilt_files,
             "python_files_syntax_checked": syntax_files,
             "paper_artifacts_checked": paper_files,
-            "validation_metric_named_batch_mean_rmsle": True,
+            "validation_metric_named_global_rmsle": True,
             "pytorch_empty_custom_event_csv_has_schema": True,
             "frozen_policy_precedes_all_holdout_trials": True,
             "external_compiler_baselines_audited": True,
@@ -513,7 +521,7 @@ def write_reports(
                 f"- Frozen-policy mean regret: {holdout['mean_regret_pct']:.6f}%",
                 f"- End-to-end epoch speedup: {end_to_end['epoch_speedup_geomean']:.6f}x",
                 f"- End-to-end GPU-stage speedup: {end_to_end['gpu_stages_speedup_geomean']:.6f}x",
-                f"- Maximum paired test-RMSLE difference: {end_to_end['max_rmsle_abs_difference']:.1f}",
+                f"- Maximum paired test-RMSLE difference: {end_to_end['max_rmsle_abs_difference']:.9f}",
                 f"- External baselines: {external['rows']} GPU/method rows audited",
                 "- TVM V100 evidence status: QUALIFIED_WITH_CAVEAT",
                 f"- TVM V100 between-trial total CV: {external['tvm_v100_between_trial_total_cv_pct']:.6f}%",

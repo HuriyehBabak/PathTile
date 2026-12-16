@@ -34,19 +34,28 @@ shape-dependent configuration search or selection.
 
 ## Reconstruct the primary results (CPU only)
 
-Reconstruction requires the saved measurement archive in addition to
-the source code. Download `pathtile-measurements-20261028.tar.gz` from
-[release v1.0-artifact](https://github.com/HuriyehBabak/PathTile/releases/tag/v1.0-artifact).
+Reconstruction requires this revised source tree and two measurement archives:
 
-From the repository root, extract the archive using its actual local path:
+- `pathtile-measurements-20261028.tar.gz`: original benchmark measurements,
+  available from [release v1.0-artifact](https://github.com/HuriyehBabak/PathTile/releases/tag/v1.0-artifact).
+- `revision_e2e_bundle_125515_143321.tar.gz`: the six corrected
+  training runs from job `125515`.
+
+Use a fresh checkout and a separate Python environment. Keep the archives
+and the environment outside the checkout.
+
+From the repository root, extract the measurement inputs using their actual
+local paths:
 
 ```bash
 tar -xzf /path/to/pathtile-measurements-20261028.tar.gz
+tar -xzf /path/to/revision_e2e_bundle_125515_143321.tar.gz results/end_to_end/imputed_final_125515
 ```
 
-The archive restores the `results/` directory.
-The matching source snapshot is tagged `v1.0-artifact`
-(commit `c4fd94c`).
+Use this revised source tree for the corrected end-to-end reconstruction.
+The historical `v1.0-artifact` source tag (commit `c4fd94c`) belongs to
+the earlier end-to-end artifact. The corrected training measurements are
+restored under `results/end_to_end/imputed_final_125515/`.
 
 The following commands reconstruct aggregates from saved measurements,
 regenerate figures and tables, and run artifact consistency checks.
@@ -222,16 +231,29 @@ FWD, dX, or complete training performance.
 
 ## End-to-end training
 
-Three paired, serial S4ConvD/ASHRAE training trials on RTX A6000 report
-geometric-mean speedups of:
+Three paired, serial S4ConvD training trials on RTX A6000
+(job `125515`, seeds 0, 1, and 2) use the corrected
+`temporal_logmse_trainmedian_v2` protocol. Each run contains five
+epochs with 68 full training batches per epoch and a batch size
+of 16384. Timing results summarize epochs 2–5.
 
-- **1.03x** for training-epoch wall time
-- **1.68x** for recorded GPU-stage time
+Paired geometric-mean speedups over PyTorch are:
 
-Paired test RMSLE is equal at the reported precision.
-Recorded GPU stages and complete epochs represent different measurement
-scopes. The instrumentation does not identify a unique cause for the
-difference between their speedups.
+- **1.676x** for training-epoch wall time
+- **1.683x** for recorded GPU-stage time
+
+The epoch speedup corresponds to a **40.3% reduction** in training
+wall time. Validation and checkpoint writing are excluded from
+this timing.
+
+Mean final test RMSLE is **0.519866** for PyTorch and **0.517397**
+for Warp-tiled. The maximum absolute paired difference is
+**0.003869353**. These measurements do not establish numerical
+equivalence.
+
+The RTX A6000 launch configuration matches the Default configuration.
+The training comparison therefore does not isolate a separate
+benefit from PathTile's offline configuration selection.
 
 ## Complementary P100 study
 

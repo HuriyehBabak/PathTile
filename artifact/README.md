@@ -25,11 +25,12 @@ deliverable file (excluding caches and legacy `.orig` backups).
 
 ## Audit corrections
 
-Two representation issues were corrected without changing any measured value:
-
-- End-to-end validation is an unweighted mean of per-batch RMSLE values, so the
-  field is explicitly named `val_batch_mean_rmsle`.  Test RMSLE remains a
-  global RMSLE and must not be compared directly to that validation series.
+- Figure 8 uses the six training runs from job `125515` under the
+  `temporal_logmse_trainmedian_v2` protocol. Validation RMSLE
+  (`val_global_rmsle`) and test RMSLE (`test_rmsle`) are computed
+  globally over the sampled windows of their respective splits.
+  The CPU rebuild reads the six saved test scores and reports the
+  absolute difference within each pair.
 - A PyTorch backend records no custom CUDA-kernel events.  Its raw custom-event
   CSVs are therefore schema-valid, header-only files rather than zero-byte
   files.

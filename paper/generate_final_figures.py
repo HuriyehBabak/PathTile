@@ -1,7 +1,7 @@
 """Generate ACM TACO-ready figures and tables for the PathTile study.
 
 This script performs no benchmarking. It reads only explicitly selected final
-result files, validates their schemas, and writes vector PDF figures, 600-dpi
+result files, validates their schemas, and writes vector PDF figures,
 PNG previews, CSV tables, and booktabs-compatible LaTeX tables.
 
 Typical use from the project root:
@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from typing import Iterable
@@ -1879,7 +1882,7 @@ def end_to_end_figure_and_table_detailed(
     root: Path,
     figures_dir: Path,
 ) -> tuple[list[Path], pd.DataFrame, pd.DataFrame]:
-    """Render the detailed end-to-end PathTile training evaluation."""
+    """Rebuild Figure 8 from the six training runs and prepare its summary table."""
 
     # ================================================================
     # Load canonical end-to-end results
@@ -1990,39 +1993,6 @@ def end_to_end_figure_and_table_detailed(
         .copy()
     )
 
-    # The internal backend name is "warp", but this end-to-end
-    # experiment evaluates the final PathTile-selected configuration.
-    method_labels = [
-        SYSTEM_BACKEND_LABELS[backend_name]
-        for backend_name in BACKEND_ORDER
-    ]
-
-    # Restrained method comparison for panel (a): PyTorch is neutral and
-    # PathTile receives the single method-accent color. This prevents backend
-    # identity from reusing the phase colors employed in panels (b) and (c).
-    wall_method_colors = [
-        "#D6D6D6",
-        COLORS["PathTile"],
-    ]
-
-    method_x = np.arange(
-        len(BACKEND_ORDER),
-        dtype=float,
-    )
-
-    # ================================================================
-    # Prepare measurements
-    # ================================================================
-    wall_values = indexed[
-        "epoch_wall_mean_s_mean"
-    ].to_numpy(dtype=float)
-
-    wall_errors = (
-        indexed["epoch_wall_mean_s_between_trial_std"]
-        .fillna(0.0)
-        .to_numpy(dtype=float)
-    )
-
     model_fwd_values = indexed[
         "model_fwd_mean_ms_mean"
     ].to_numpy(dtype=float)
@@ -2034,12 +2004,6 @@ def end_to_end_figure_and_table_detailed(
     gpu_stage_values = indexed[
         "gpu_stages_mean_ms_mean"
     ].to_numpy(dtype=float)
-
-    gpu_stage_errors = (
-        indexed["gpu_stages_mean_ms_between_trial_std"]
-        .fillna(0.0)
-        .to_numpy(dtype=float)
-    )
 
     other_gpu_values = (
         gpu_stage_values
@@ -2064,350 +2028,45 @@ def end_to_end_figure_and_table_detailed(
     indexed["other_gpu_mean_ms"] = other_gpu_values
 
     # ================================================================
-    # Figure layout
+    # Use the same three-panel PyTorch / Warp plot as the manuscript.
+    # Set FIG8_PYTHON to a Python with Matplotlib 3.10.8 for an exact match.
     # ================================================================
-    fig, axes = plt.subplots(
-        1,
-        3,
-        figsize=(ACM_TEXT_WIDTH_IN, 2.42),
-        gridspec_kw={
-            "width_ratios": [0.82, 1.00, 1.18],
-        },
-    )
-
-    ax_wall, ax_gpu, ax_scope = axes
-
-    # ================================================================
-    # (a) Epoch wall time
-    # ================================================================
-    wall_bars = ax_wall.bar(
-        method_x,
-        wall_values,
-        yerr=wall_errors,
-        capsize=1.7,
-        width=0.62,
-        color=wall_method_colors,
-        edgecolor=EDGE_COLOR,
-        linewidth=0.4,
-        zorder=3,
-    )
-
-    # Only the two aggregate values are shown in this panel.
-    for bar, value in zip(
-        wall_bars,
-        wall_values,
-        strict=True,
-    ):
-        ax_wall.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            value + wall_values.max() * 0.025,
-            f"{value:.2f}",
-            ha="center",
-            va="bottom",
-            fontsize=7.0,
+    inputs = root / "results/end_to_end/imputed_final_125515"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    with tempfile.TemporaryDirectory(prefix="s4convd-fig8-") as directory:
+        out = Path(directory)
+        subprocess.run(
+            [
+                os.environ.get("FIG8_PYTHON") or sys.executable,
+                str(root / "scripts/rebuild_audited_e2e.py"),
+                str(inputs),
+                "--output", str(out),
+            ],
+            check=True,
         )
 
-    ax_wall.set_xticks(
-        method_x,
-        method_labels,
-    )
+        # Compare the same trial and backend across the two reconstructions.
+        keys = ["trial", "backend"]
+        source = pd.read_csv(out / "per_trial.csv").set_index(keys).sort_index()
+        target = pd.read_csv(inputs / "final_per_trial.csv").set_index(keys).sort_index()
+        if (len(source) != 6 or not source.index.is_unique
+                or not source.index.equals(target.index)):
+            raise ValueError("Figure 8 trial identifiers differ from final_per_trial.csv")
+        for plotted, field in [
+            ("epoch_wall_s", "epoch_wall_mean_s"),
+            ("gpu_stages_ms", "gpu_stages_mean_ms"),
+            ("forward_ms", "model_fwd_mean_ms"),
+            ("backward_ms", "backward_mean_ms"),
+            ("test_rmsle", "test_rmsle"),
+        ]:
+            if not np.allclose(source[plotted], target[field], rtol=1e-12, atol=1e-12):
+                raise ValueError(f"Figure 8 and final_per_trial.csv disagree on {field}")
 
-    ax_wall.set_ylabel(
-        "Epoch wall time (s)"
-    )
-
-    ax_wall.set_ylim(
-        0.0,
-        wall_values.max() * 1.14,
-    )
-
-    ax_wall.set_title(
-        "(a) Epoch wall time",
-        loc="left",
-        pad=3,
-        fontsize=8.0,
-        fontweight="bold",
-    )
-
-    style_axis(
-        ax_wall,
-        grid_axis="y",
-    )
-
-    # ================================================================
-    # (b) Recorded GPU stages
-    # ================================================================
-    # Solid semantic phase colors; no hatch patterns.
-    gpu_components = [
-        (
-            "Model FWD",
-            model_fwd_values,
-            E2E_COLORS["Model FWD"],
-        ),
-        (
-            "Backward",
-            backward_values,
-            E2E_COLORS["Backward"],
-        ),
-        (
-            "Other GPU",
-            other_gpu_values,
-            E2E_COLORS["Other GPU"],
-        ),
-    ]
-
-    gpu_bottom = np.zeros(
-        len(BACKEND_ORDER),
-        dtype=float,
-    )
-
-    component_handles: list[Patch] = []
-
-    for (
-        label,
-        values,
-        color,
-    ) in gpu_components:
-        ax_gpu.bar(
-            method_x,
-            values,
-            width=0.62,
-            bottom=gpu_bottom,
-            color=color,
-            edgecolor=EDGE_COLOR,
-            linewidth=0.4,
-            zorder=3,
-        )
-
-        gpu_bottom += values
-
-        component_handles.append(
-            Patch(
-                facecolor=color,
-                edgecolor=EDGE_COLOR,
-                linewidth=0.4,
-                label=label,
-            )
-        )
-
-    ax_gpu.errorbar(
-        method_x,
-        gpu_stage_values,
-        yerr=gpu_stage_errors,
-        fmt="none",
-        ecolor=EDGE_COLOR,
-        elinewidth=0.65,
-        capsize=1.7,
-        capthick=0.65,
-        zorder=5,
-    )
-
-    # Only aggregate GPU-stage time is shown above each stack.
-    for xpos, value in zip(
-        method_x,
-        gpu_stage_values,
-        strict=True,
-    ):
-        ax_gpu.text(
-            xpos,
-            value + gpu_stage_values.max() * 0.025,
-            f"{value:.1f}",
-            ha="center",
-            va="bottom",
-            fontsize=7.0,
-        )
-
-    ax_gpu.set_xticks(
-        method_x,
-        method_labels,
-    )
-
-    ax_gpu.set_ylabel(
-        "Time per batch (ms)"
-    )
-
-    ax_gpu.set_ylim(
-        0.0,
-        gpu_stage_values.max() * 1.14,
-    )
-
-    ax_gpu.set_title(
-        "(b) Recorded GPU stages",
-        loc="left",
-        pad=3,
-        fontsize=8.0,
-        fontweight="bold",
-    )
-
-    style_axis(
-        ax_gpu,
-        grid_axis="y",
-    )
-
-    # ================================================================
-    # (c) Speedup by scope
-    # ================================================================
-    scope_labels = [
-        "Model FWD",
-        "Backward",
-        "GPU stages",
-        "Epoch wall",
-    ]
-
-    scope_values = np.asarray(
-        [
-            float(
-                paper[
-                    "model_fwd_speedup_geomean"
-                ].iloc[0]
-            ),
-            float(
-                paper[
-                    "backward_speedup_geomean"
-                ].iloc[0]
-            ),
-            float(
-                paper[
-                    "gpu_stages_speedup_geomean"
-                ].iloc[0]
-            ),
-            float(
-                paper[
-                    "epoch_speedup_geomean"
-                ].iloc[0]
-            ),
-        ],
-        dtype=float,
-    )
-
-    if (
-        not np.isfinite(scope_values).all()
-        or np.any(scope_values <= 0.0)
-    ):
-        raise ValueError(
-            f"Invalid end-to-end speedup values: {scope_values}"
-        )
-
-    scope_y = np.arange(
-        len(scope_labels),
-        dtype=float,
-    )
-
-    # Semantic end-to-end palette:
-    # Model FWD = muted blue
-    # Backward  = muted purple (aggregate backward stage, not dK)
-    # GPU stages = muted teal
-    # Epoch wall = neutral gray
-    scope_colors = [
-        E2E_COLORS["Model FWD"],
-        E2E_COLORS["Backward"],
-        E2E_COLORS["GPU stages"],
-        E2E_COLORS["Epoch wall"],
-    ]
-
-    # Bars start at the 1× PyTorch baseline.
-    ax_scope.barh(
-        scope_y,
-        scope_values - 1.0,
-        left=1.0,
-        height=0.56,
-        color=scope_colors,
-        edgecolor=EDGE_COLOR,
-        linewidth=0.4,
-        zorder=3,
-    )
-
-    # Speedup values are the primary quantity in this panel,
-    # so retain direct annotations.
-    for ypos, value in zip(
-        scope_y,
-        scope_values,
-        strict=True,
-    ):
-        ax_scope.text(
-            value + 0.018,
-            ypos,
-            f"{value:.2f}×",
-            ha="left",
-            va="center",
-            fontsize=7.0,
-        )
-
-    # 1× denotes equal performance with PyTorch.
-    ax_scope.axvline(
-        1.0,
-        color="#666666",
-        linestyle=":",
-        linewidth=0.8,
-        zorder=1,
-    )
-
-    ax_scope.set_yticks(
-        scope_y,
-        scope_labels,
-    )
-
-    ax_scope.invert_yaxis()
-
-    ax_scope.set_xlim(
-        0.98,
-        max(
-            2.08,
-            float(scope_values.max()) + 0.14,
-        ),
-    )
-
-    ax_scope.set_xlabel(
-        "Speedup vs PyTorch (×)"
-    )
-
-    ax_scope.set_title(
-        "(c) Speedup by scope",
-        loc="left",
-        pad=3,
-        fontsize=8.0,
-        fontweight="bold",
-    )
-
-    style_axis(
-        ax_scope,
-        grid_axis="x",
-    )
-
-    # ================================================================
-    # Shared legend
-    # ================================================================
-    # The shared legend describes the stacked GPU-stage components
-    # in panel (b). Panel (c) is directly labeled on the y-axis.
-    ax_gpu.legend(
-        handles=component_handles,
-        frameon=False,
-        ncol=3,
-        loc="lower center",
-        bbox_to_anchor=(0.5, 1.12),
-        columnspacing=0.8,
-        handletextpad=0.35,
-        handlelength=1.2,
-        borderaxespad=0.0,
-    )
-
-    # ================================================================
-    # Final layout and export
-    # ================================================================
-    # Use explicit spacing instead of tight_layout() because the legend
-    # belongs to the figure rather than to an individual axes.
-    fig.subplots_adjust(
-        left=0.075,
-        right=0.985,
-        bottom=0.20,
-        top=0.82,
-        wspace=0.52,
-    )
-
-    paths = save_figure(
-        fig,
-        figures_dir / "fig_end_to_end_a6000",
-    )
+        for suffix in ("pdf", "png"):
+            dest = figures_dir / f"fig_end_to_end_a6000.{suffix}"
+            shutil.copyfile(out / "figs" / dest.name, dest)
+            paths.append(dest)
 
     # ================================================================
     # Paper-facing summary table
@@ -2855,7 +2514,7 @@ def end_to_end_figure_and_table(
     root: Path,
     figures_dir: Path,
 ) -> tuple[list[Path], pd.DataFrame, pd.DataFrame]:
-    """Render a compact PyTorch-versus-PathTile end-to-end comparison."""
+    """Render a separate compact PyTorch-versus-Warp training comparison."""
 
     _, display, paper = end_to_end_figure_and_table_detailed(
         root,
@@ -3088,7 +2747,7 @@ def end_to_end_figure_and_table(
 
     paths = save_figure(
         fig,
-        figures_dir / "fig_end_to_end_a6000",
+        figures_dir / "fig_end_to_end_a6000_compact",
     )
 
     return paths, display, paper

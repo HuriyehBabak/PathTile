@@ -66,7 +66,38 @@ From the repository root:
 
 ```bash
 python -m pip install -r artifact/analysis-requirements.txt
+```
+
+### Reproducing Figure 8
+
+Figure 8 uses the original three-panel visualization implemented
+in `scripts/rebuild_audited_e2e.py`. The main reconstruction
+pipeline invokes this script using the interpreter specified
+by the `FIG8_PYTHON` environment variable.
+
+To reproduce the manuscript visualization with the tested
+plotting-library versions, create a separate Python 3.13
+environment outside the repository.
+
+```bash
+python3.13 -m venv --without-pip "$HOME/s4convd-fig8-env"
+
+python -m pip --python "$HOME/s4convd-fig8-env/bin/python" install \
+    numpy==2.3.5 pandas==2.2.3 matplotlib==3.10.8
+
+export FIG8_PYTHON="$HOME/s4convd-fig8-env/bin/python"
+```
+
+The separate environment preserves the plotting configuration
+used to reproduce Figure 8. The underlying measurements remain
+unchanged. If `FIG8_PYTHON` is unset, the main Python interpreter
+is used and visual differences may occur.
+
+### Run the complete reconstruction
+
+```bash
 python -m scripts.rebuild_artifact --project-root .
+python -m scripts.check_archive_manifest --project-root .
 ```
 
 Successful completion includes:

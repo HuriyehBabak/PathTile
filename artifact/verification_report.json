@@ -1,6 +1,6 @@
 {
   "status": "PASS",
-  "verified_at_utc": "2026-12-16T20:28:28.724098+00:00",
+  "verified_at_utc": "2026-12-16T21:35:32.038496+00:00",
   "gpu_benchmarks_executed": false,
   "verification_mode": "CPU-only reconstruction from saved measurements",
   "checks": {

@@ -294,6 +294,128 @@ The RTX A6000 launch configuration matches the Default configuration.
 The training comparison therefore does not isolate a separate
 benefit from PathTile's offline configuration selection.
 
+### Forecasting data and evaluation
+
+The RTX A6000 results in Figure 8 use job `125515` and protocol
+`temporal_logmse_trainmedian_v2`. The six runs use the source snapshots of
+`dataset_temporal_imputed.py` and `warp_tiled_ampere_imputed.py` in
+`results/end_to_end/imputed_final_125515/trial{1,2,3}/{pytorch,warp}/source_snapshot/`.
+The earlier row-sampling loader in `dataset.py` does not reproduce these runs.
+
+#### Files and timestamps
+
+All splits come from the labeled `train.csv` in the
+[ASHRAE Great Energy Predictor III competition](https://www.kaggle.com/competitions/ashrae-energy-prediction/overview).
+The competition's unlabeled test file and Building Data Genome 2 are excluded.
+The source audit found no missing, infinite, or negative values among 20,216,100
+meter readings. The preprocessing notebook's pre-split mean fill therefore
+left the meter readings unchanged. Gaps in hourly records are checked separately.
+
+The preprocessing notebook left-joins `building_metadata.csv` on `building_id`,
+then `weather_train.csv` on exact matches of `site_id` and `timestamp`.
+It applies no time shifts or unit conversions. The competition documentation
+specifies kBTU for electricity readings at site 0. Matching the recorded
+timestamps does not independently establish physical clock alignment.
+
+#### Chronological splits and window counts
+
+Both endpoints are inclusive. The test split ends at the start of December 31.
+Counts precede batching.
+
+| Split file | Start | End | Rows | Valid windows | Selected windows |
+|---|---|---|---:|---:|---:|
+| `train.csv` | 2016-01-01 00:00 | 2016-07-31 23:00 | 11,637,272 | 11,193,597 | 1,119,360 |
+| `val.csv` | 2016-08-01 00:00 | 2016-09-30 23:00 | 3,415,636 | 3,252,669 | 325,267 |
+| `test.csv` | 2016-10-01 00:00 | 2016-12-31 00:00 | 5,108,845 | 4,875,393 | 487,539 |
+
+Within each split the loader rejects duplicate building–meter–timestamp keys
+and sorts on these keys. A change of building or meter, or an interval other
+than one hour, starts a new sequence. The loader enumerates complete windows
+first and samples 10% of them uniformly without replacement, using
+`numpy.random.default_rng(42)` for each split. Windows may overlap within a split.
+No window crosses a split boundary.
+
+The alignment audit checked all 1,932,166 selected windows against the split
+CSVs. Each window contained one building–meter pair and 48 consecutive
+one-hour intervals across 49 timestamps. The first 48 observations are
+inputs. The 49th provides the target. Both the target and the immediately
+preceding reading used for persistence matched the source rows.
+
+#### Training and scoring
+
+The four inputs are `log1p(meter_reading)`, `air_temperature`, `cloud_coverage`,
+and `dew_temperature`. The loader fits weather medians and feature means
+and population standard deviations on valid training rows only. Validation
+and test reuse these statistics. The target is the unstandardized log of
+one plus the original reading. Training minimizes MSE without clipping
+the predicted log value.
+
+For each of the same 487,539 test examples, let $r_i$ denote the original
+meter reading and $z_i$ the predicted log value. The function
+`forecast_metrics` in `dataset_temporal_imputed.py` computes a single
+global score across all examples after epoch 5.
+
+$$
+\mathrm{RMSLE} = \sqrt{\frac{1}{N}\sum_{i=1}^{N}
+\left[\max(0,z_i)-\log(1+r_i)\right]^2}.
+$$
+
+For the zero baseline, set $z_i=0$. Its score is the square root of the
+mean squared log-transformed target, which gives 4.685324. For persistence,
+use the log of one plus the immediately preceding reading from the same
+building and meter. The audit verified identical target row IDs, target
+logs and persistence logs across all six runs.
+
+| Trial | Seed | PyTorch RMSLE | Warp RMSLE | Zero RMSLE | Persistence RMSLE |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 0.514504 | 0.510634 | 4.685324 | 0.544325 |
+| 2 | 1 | 0.515845 | 0.514355 | 4.685324 | 0.544325 |
+| 3 | 2 | 0.529251 | 0.527201 | 4.685324 | 0.544325 |
+
+#### Reproducing the checks
+
+After extracting `pathtile-e2e-125515-logs.tar.gz`, the following CPU command
+uses the archived loader to reconstruct the window counts, training
+statistics, file hashes, selected target-row hashes and baseline scores.
+Supply the directory containing the three preprocessed split files.
+
+```bash
+RUN=results/end_to_end/imputed_final_125515
+python "$RUN/trial1/warp/source_snapshot/dataset_temporal_imputed.py" \
+    --data-dir /path/to/preprocessed_splits --fraction 0.1 --batch-size 16384
+```
+
+Compare the output with `splits` and `scaler` in the run's
+`training_manifest.json`. To regenerate the per-trial table from saved
+metrics, run `python -m scripts.aggregate_end_to_end --project-root .`
+from the revised repository root and inspect `final_per_trial.csv`
+under the run directory. The log archive contains the per-run metrics
+and source snapshots. Recomputing model scores from individual predictions
+requires the separately retained `test_predictions.npz` files. The split
+CSVs and prediction arrays are excluded from the log archive.
+
+#### Paired timing protocol
+
+Warp runs first in trials 1 and 3 and PyTorch first in trial 2. Both
+backends use FP32, SGD with learning rate 0.001 and momentum 0.9, and
+the same initial model within each pair. The training loader shuffles
+the selected windows and drops the incomplete batch, leaving 68 full
+batches of 16,384 samples per epoch. Validation and testing retain
+the last batch. Warp uses 16 warps per block for forward and input
+gradients and 128 threads per block with a batch tile of 64 for weight
+gradients. This matches Default on the RTX A6000.
+
+Epoch 1 is warm-up. For epochs 2–5, each epoch timer starts after GPU
+synchronization and ends after the final synchronization. It includes
+data-loader waiting, transfers and training. Validation, post-loop metric
+processing and file writing are excluded. Per-batch CUDA events cover
+transfers, forward propagation, loss computation, backward propagation,
+gradient clipping and the optimizer step. We resolve events after the
+loop. CPU gradient zeroing is excluded from the GPU sum. We average epoch
+wall time per epoch and recorded GPU time per batch within each run,
+then take the geometric mean of the three paired PyTorch-to-Warp ratios
+for each measure.
+
 ## Complementary P100 study
 
 The Tesla P100 experiment uses an earlier implementation, a separate

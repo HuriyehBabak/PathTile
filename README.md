@@ -38,8 +38,16 @@ Reconstruction requires this revised source tree and two measurement archives:
 
 - `pathtile-measurements-20261028.tar.gz`: original benchmark measurements,
   available from [release v1.0-artifact](https://github.com/HuriyehBabak/PathTile/releases/tag/v1.0-artifact).
-- `revision_e2e_bundle_125515_143321.tar.gz`: the six corrected
-  training runs from job `125515`.
+- `pathtile-e2e-125515-logs.tar.gz`: saved measurements from the six
+  paired-backend training runs (job `125515`).
+  The archive includes timing logs, training histories, test
+  metrics, manifests, correctness checks, and source snapshots.
+  Individual predictions, raw datasets, and model checkpoints
+  are excluded. Test RMSLE values are reconstructed from the
+  saved per-run metric files.
+
+  SHA-256:
+  `37a162ee6299e6732766864684594fe09ad41bccc88fd0e0f388238dc22c44bc`
 
 Use a fresh checkout and a separate Python environment. Keep the archives
 and the environment outside the checkout.
@@ -49,7 +57,7 @@ local paths:
 
 ```bash
 tar -xzf /path/to/pathtile-measurements-20261028.tar.gz
-tar -xzf /path/to/revision_e2e_bundle_125515_143321.tar.gz results/end_to_end/imputed_final_125515
+tar -xzf /path/to/pathtile-e2e-125515-logs.tar.gz results/end_to_end/imputed_final_125515
 ```
 
 Use this revised source tree for the corrected end-to-end reconstruction.

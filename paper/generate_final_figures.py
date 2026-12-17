@@ -1,4 +1,4 @@
-"""Generate ACM TACO-ready figures and tables for the PathTile study.
+"""Generate manuscript figures and tables for the PathTile study.
 
 This script performs no benchmarking. It reads only explicitly selected final
 result files, validates their schemas, and writes vector PDF figures,
@@ -35,9 +35,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 
-# ACM TACO uses the ACM two-column article layout.  These dimensions target
-# the full text width; all labels remain at or above 7 pt after inclusion at
-# 100% scale.  Keep captions in LaTeX, not inside the figure files.
+# Retain the manuscript dimensions. Captions are typeset in LaTeX.
 ACM_TEXT_WIDTH_IN = 7.0
 ACM_COLUMN_WIDTH_IN = 3.35
 RASTER_DPI = 600
@@ -67,8 +65,7 @@ KERNEL_METHOD_LABELS = {
     "Warp": "Warp-tiled",
 }
 
-# These external-baseline rows are explicitly produced for the final PathTile
-# system, so PathTile is the correct publication label here.
+# "PathTile" identifies the Warp + PathTile series in the external benchmark CSVs.
 EXTERNAL_METHOD_ORDER = ["PyTorch", "Triton", "TVM-TIRx", "PathTile"]
 
 # Internal end-to-end backend identifiers.  The ``warp`` backend executes the
@@ -86,14 +83,10 @@ PHASE_COLUMNS = [
 # ---------------------------------------------------------------------------
 # Publication palette
 # ---------------------------------------------------------------------------
-# A muted, journal-oriented palette is used throughout the paper. Color has
-# one semantic role at a time: method identity, execution phase, GPU identity,
-# or end-to-end measurement scope. Strong saturation is intentionally avoided;
-# the brick-red accent is reserved for PathTile / the final warp configuration
-# when method identity is the quantity being encoded.
+# Separate palettes identify methods, execution phases and GPUs.
 EDGE_COLOR = "#4A4A4A"
 TEXT_COLOR = "#2F2F2F"
-GRID_COLOR = "#E7E7E7"
+GRID_COLOR = "#E6E6E6"
 
 COLORS = {
     # Method identity
@@ -113,9 +106,9 @@ COLORS = {
 
 PHASE_COLORS = {
     # Computational-path identity
-    "FWD": "#7897B5",
-    "dX": "#7E9B8C",
-    "dK": "#B89A67",
+    "FWD": "#4E79A7",
+    "dX": "#59A14F",
+    "dK": "#F28E2B",
     "Other GPU": "#D0D0D0",
 }
 
@@ -180,7 +173,7 @@ def configure_matplotlib() -> None:
             "xtick.labelsize": 7.0,
             "ytick.labelsize": 7.0,
             "legend.fontsize": 7.0,
-            "axes.linewidth": 0.55,
+            "axes.linewidth": 0.60,
             "axes.edgecolor": EDGE_COLOR,
             "axes.labelcolor": TEXT_COLOR,
             "axes.titlecolor": TEXT_COLOR,
@@ -191,7 +184,7 @@ def configure_matplotlib() -> None:
             "ytick.color": TEXT_COLOR,
             "grid.color": GRID_COLOR,
             "grid.linewidth": 0.38,
-            "grid.alpha": 0.75,
+            "grid.alpha": 0.70,
             "grid.linestyle": "-",
             "lines.linewidth": 1.2,
             "hatch.linewidth": 0.65,
@@ -568,7 +561,7 @@ def cross_gpu_figure_detailed(
     # ------------------------------------------------------------------
     image = ax_speedup.imshow(
         matrix,
-        cmap="cividis",
+        cmap="viridis",
         vmin=1.0,
         vmax=7.5,
         aspect="auto",
@@ -1028,7 +1021,7 @@ def v100_ablation_figure_detailed(
     ax_gain.barh(
         y,
         savings,
-        color="#8A8A8A",
+        color="#8F969B",
         edgecolor=EDGE_COLOR,
         linewidth=0.4,
         height=0.62,
@@ -1189,11 +1182,12 @@ def external_baseline_figure_detailed(
         external["total_mean_ms"].max()
     )
 
+    # Display name only. Keep the CSV method identifier as "PathTile".
     base_tick_labels = [
         "PyTorch",
         "Triton",
         "TVM",
-        "PathTile",
+        "Warp\n+ PathTile",
     ]
 
     # ================================================================
@@ -1328,7 +1322,7 @@ def external_baseline_figure_detailed(
                 ha="center",
                 va="bottom",
                 fontsize=6.8,
-                color="#666666",
+                color="#737A80",
                 fontstyle="italic",
             )
 
@@ -1342,17 +1336,18 @@ def external_baseline_figure_detailed(
         if gpu == "V100":
             panel_tick_labels[2] = "TVM†"
 
-        ax.set_xticks(
-            x,
+        ax.set_xticks(x)
+        ax.set_xticklabels(
             panel_tick_labels,
-            rotation=24,
-            ha="right",
+            rotation=0,
+            ha="center",
+            fontsize=6.4,
         )
 
         ax.tick_params(
             axis="x",
             length=0,
-            pad=2,
+            pad=4,
         )
 
         # --------------------------------------------------------------
@@ -1453,6 +1448,9 @@ def prepare_shape_data(root: Path) -> pd.DataFrame:
 
 
 
+SHAPE_GPU_COLORS = {"RTX A6000": "#E15759", "V100": "#59A14F"}
+
+
 def shape_generalization_figure_detailed(
     shape_data: pd.DataFrame, figures_dir: Path
 ) -> tuple[list[Path], pd.DataFrame]:
@@ -1477,7 +1475,7 @@ def shape_generalization_figure_detailed(
                 group_index,
                 float(values.min()),
                 float(values.max()),
-                color="#8A8A8A",
+                color="#8F969B",
                 linewidth=1.0,
                 zorder=1,
             )
@@ -1485,7 +1483,7 @@ def shape_generalization_figure_detailed(
                 group_index + np.asarray(jitter),
                 values,
                 s=24,
-                color=GPU_COLORS[gpu_name],
+                color=SHAPE_GPU_COLORS[gpu_name],
                 edgecolor=EDGE_COLOR,
                 linewidth=0.35,
                 alpha=0.88,
@@ -1497,7 +1495,7 @@ def shape_generalization_figure_detailed(
                 geometric_mean(values),
                 marker="D",
                 s=28,
-                color="#30343B",
+                color="#263238",
                 edgecolor="white",
                 linewidth=0.4,
                 label="Group geomean" if group_index == 0 else None,
@@ -1517,7 +1515,7 @@ def shape_generalization_figure_detailed(
                 ),
             }
         )
-        ax.axhline(1.0, color="#6A6A6A", linestyle="--", linewidth=0.8)
+        ax.axhline(1.0, color="#737A80", linestyle="--", linewidth=0.8)
         ax.set_xticks(range(len(groups)), [group.title() for group in groups], rotation=18)
         panel = "(a)" if gpu_name == gpu_names[0] else "(b)"
         ax.set_title(f"{panel} {gpu_name}", loc="left")
@@ -1530,6 +1528,8 @@ def shape_generalization_figure_detailed(
     return paths, pd.DataFrame(summary_rows)
 
 
+# Keep the original holdout palette and grid in both panels.
+@plt.rc_context({"grid.color": "#E7E7E7", "grid.alpha": 0.75, "axes.linewidth": 0.55})
 def holdout_figure_detailed(
     holdout: pd.DataFrame,
     figures_dir: Path,
@@ -1798,7 +1798,7 @@ def holdout_figure_detailed(
 
     ax_cdf.set_xlim(
         -0.03,
-        2.25,
+        max(2.15, float(holdout["plot_regret_pct"].max()) * 1.05),
     )
 
     ax_cdf.set_ylim(
